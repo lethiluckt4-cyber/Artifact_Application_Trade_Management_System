@@ -2166,9 +2166,12 @@ function CashVoucherModal({kind,name,defType,onClose,data,onSaved}){
   const [cat,setCat]=useState(D.cat)
   const [fromAcc,setFromAcc]=useState(D.code?(D.acc||'CASH'):undefined)
   const [toAcc,setToAcc]=useState(D.code?(D.to||((st.banks||[])[0]||{}).code):undefined)
-  const doiTac=name&&!D.code
-    ?h(Select,{style:{width:'100%'},value:pnv,onChange:setPnv,options:[{value:name,label:name}],suffixIcon:h(I.DownOutlined)})
-    :h(Select,{style:{width:'100%'},placeholder:'Chọn đối tượng',value:pnv,onChange:setPnv,showSearch:true,optionFilterProp:'label',options:[...new Set([...(st.customers||[]),...(st.suppliers||[])].map(c=>c.name))].map(n=>({value:n,label:n})),suffixIcon:h(I.DownOutlined)})
+  /* Đối tượng: luôn liệt kê TẤT CẢ khách hàng + nhà cung cấp (chia 2 nhóm, hiện mã — tên, tìm được theo mã / tên); mở từ màn công nợ thì chọn sẵn đối tượng đó nhưng vẫn đổi được */
+  const ptGrp=(L,lb)=>{const seen=new Set(),o=(L||[]).filter(c=>c&&c.name&&!seen.has(c.name)&&seen.add(c.name)).map(c=>({value:c.name,label:(c.code?c.code+' — ':'')+c.name,search:normVi((c.code||'')+' '+c.name+' '+(c.phone||''))}))
+    return o.length?[{label:lb+' ('+o.length+')',options:o}]:[]}
+  const ptOpts=[...ptGrp(st.customers,'Khách hàng'),...ptGrp(st.suppliers,'Nhà cung cấp')]
+  if(pnv&&!ptOpts.some(g=>g.options.some(o=>o.value===pnv))) ptOpts.push({label:'Khác',options:[{value:pnv,label:pnv,search:normVi(pnv)}]})
+  const doiTac=h(Select,{style:{width:'100%'},placeholder:'Chọn khách hàng / nhà cung cấp',value:pnv,onChange:setPnv,showSearch:true,filterOption:(inp,o)=>!!o.search&&o.search.includes(normVi(inp)),options:ptOpts,popupMatchSelectWidth:380,listHeight:360,suffixIcon:h(I.DownOutlined)})
   const preset=!!(D.code||D.preset)
   const [amt,setAmt]=useState(D.amount||'')
   const [pm,setPmRaw]=useState(D.pm||(preset?(D.acc?'Chuyển khoản':'Tiền mặt'):undefined))
@@ -3206,6 +3209,13 @@ function DocFormPage({saveExtra,returnMode,title,statusTag,fields,lineCols,lineR
   if(pnMode){const di=cols.findIndex(c=>c.dataIndex==='dsc')
     if(di>=0) cols.splice(di+1,0,{title:'Giảm giá chung phân bổ',dataIndex:'dac',width:150,align:'right',noFilter:true,
       render:(_,r)=>daOf(r)?h('span',{style:{fontWeight:500}},fmt(daOf(r))):h(Text,{type:'secondary'},'0')})}
+  /* hóa đơn bán: cột Giá vốn (đơn giá vốn bình quân tại ngày bán, theo ĐVT đang chọn) ngay sau Đơn giá — chỉ để xem */
+  if(!buy&&/hóa đơn bán/i.test(title)&&!fromSrc){const pi=cols.findIndex(c=>c.dataIndex==='p')
+    if(pi>=0) cols.splice(pi+1,0,{title:'Giá vốn',dataIndex:'gvn',width:110,align:'right',noSum:true,noFilter:true,
+      render:(_,r)=>{const p=pOf(r.pkey);if(!p||p.type==='Dịch vụ') return h(Text,{type:'secondary'},'—');const gv=avgNow[p.key],f=(avgNow.__f||{})[p.key]
+        if(gv==null) return h(Tooltip,{title:CF_TIP.none},h('span',{style:{color:'#cf1322',fontWeight:500}},'Chưa có'))
+        const v=fmt(Math.round(gv*factorOf(p,r.u)))
+        return f&&f!=='avg'?h(Tooltip,{title:CF_TIP[f]},h('span',{style:{color:'#d48806'}},v+' *')):h('span',{style:{color:(r.p||0)<gv*factorOf(p,r.u)?'#cf1322':'#5b6573'}},v)}})}
   /* mọi chứng từ có dòng hàng (đơn, phiếu nhập, hóa đơn, báo giá): thêm cột Tồn kho hiện tại theo ĐVT đang chọn, ngay sau cột Đơn vị — để biết cần đặt bao nhiêu */
   const isOrder=/^(Lập|Sửa) đơn/.test(title)
   const stockIn=(p,u)=>{if(!p||p.type==='Dịch vụ') return null;const f=u&&u!==p.unit?convF(p.units.find(x=>x.unit===u)||{}):1;if(!f) return null
@@ -3672,7 +3682,8 @@ function DocListScreen(cfg){
     const [isNew,setIsNew]=useState(false)
     const [cur,setCur]=useState(null)
     const stc=useCat()
-    const rows=cfg.storeKey?(stc[cfg.storeKey]||[]).map(r=>({...r,mhT:r.mh?'Có':'Không',alT:!r.mh?'—':r.alloc?'Đã phân bổ':'Chưa phân bổ'})):(DOC_ROWS[lkey]||cfg.rows)
+    const rows0=cfg.storeKey?(stc[cfg.storeKey]||[]).map(r=>({...r,mhT:r.mh?'Có':'Không',alT:!r.mh?'—':r.alloc?'Đã phân bổ':'Chưa phân bổ'})):(DOC_ROWS[lkey]||cfg.rows)
+    const rows=cfg.rowMap?rows0.map(cfg.rowMap):rows0
     const openForm=(nw,row)=>{setIsNew(!!nw);setCur(nw?null:row||null);setView('form')}
     const onSaved=(p,orig)=>saveDocRow(reg,p,orig)
     const money=v=>(v||'0')
@@ -3826,7 +3837,7 @@ function costRun(opt){opt=opt||{}
     if(e.tf){M.push({date:e.r.date,doc:e.r.code,dien:e.dien,pc,name:p?p.name:e.l.n,u:p?p.unit:e.l.u,q:e.sign*qb,v:Math.round(v),wh:e.wh,tf:true});return}   // chuyển kho: không đổi tồn tổng
     if(e.pre==='HD'||e.pre==='TB'){UC[e.r.code+'#'+e.i]=avg;UCF[e.r.code+'#'+e.i]=s.q>0?'avg':fb.f}   // đơn giá vốn (ĐVT gốc) lúc bán + cách lấy
     s.q+=e.sign*qb;s.v+=v;if(s.q>0) last[pc]=s.v/s.q
-    M.push({date:e.r.date,doc:e.r.code,dien:e.dien+(e.r.sup||e.r.cus?' — '+(e.r.sup||e.r.cus):''),pc,name:p?p.name:e.l.n,u:p?p.unit:e.l.u,q:e.sign*qb,v:Math.round(v),avg:s.q>0?s.v/s.q:avg,wh:whOf(e.r)})})
+    M.push({date:e.r.date,doc:e.r.code,dien:e.dien+(e.r.sup||e.r.cus?' — '+(e.r.sup||e.r.cus):''),pc,name:p?p.name:e.l.n,u:p?p.unit:e.l.u,q:e.sign*qb,v:Math.round(v),avg:s.q>0?s.v/s.q:avg,uc:qb?Math.abs(v)/qb:0,sp:e.pre==='HD'&&qb?(lineAmt(e.l)-(pageDiscSplit(e.r)[e.i]||0))/qb:null,wh:whOf(e.r)})})
   return {UC,UCF,M,S,last}
 }
 /* giá vốn bình quân tức thời (theo ĐVT gốc) của mọi mặt hàng tại 1 ngày — không tính chứng từ đang mở */
@@ -4100,16 +4111,52 @@ function reportTable(def,rg,opt){
     /* xem theo ĐVT chính hoặc ĐVT quy đổi (ĐVT lớn nhất của mặt hàng; mặt hàng không có ĐVT quy đổi thì vẫn theo ĐVT chính) */
     const P=CSTORE.get().products||[],qdm=opt.um==='qd'
     const uOf=pc=>{const p=P.find(x=>x.code===pc);const big=p&&(p.units||[]).map(u=>({u:u.unit,f:convF(u)})).filter(x=>x.u&&x.f>1).sort((a,b)=>b.f-a.f)[0];return qdm&&big?big:{u:p?p.unit:'',f:1}}
-    const fq=(q,f)=>fmt(Math.round(q/f*100)/100)
-    const cols=[{title:'Mã hàng',dataIndex:'pc',width:110,...colFilter()},{title:'Tên hàng',dataIndex:'name',width:180,...colFilter()},{title:'ĐVT',dataIndex:'u',width:80},{title:'Ngày',dataIndex:'date',width:110},
-      {title:'Chứng từ',dataIndex:'doc',width:130,render:docLnk},{title:'Diễn giải',dataIndex:'dien',render:(v,r)=>r.op?h('b',null,v):v},
-      {title:'Nhập (SL)',dataIndex:'nq',align:'right',width:100,render:m},{title:'Xuất (SL)',dataIndex:'xq',align:'right',width:100,render:m},{title:'Tồn (SL)',dataIndex:'tq',align:'right',width:100,render:v=>h('b',null,v)}]
+    const fq=(q,f)=>q?fmt(Math.round(q/f*100)/100):'',fp=(u,f)=>u!=null&&isFinite(u)?fmt(Math.round(u*f)):'',fv=v=>v?fmt(Math.round(v)):''
+    const R=(t,k,w,b)=>({title:t,dataIndex:k,align:'right',width:w||100,render:b?v=>v?h('b',null,v):'':m})
+    const cols=[{title:'Mã hàng',dataIndex:'pc',width:110,...colFilter()},{title:'Tên hàng',dataIndex:'name',width:180,...colFilter()},{title:'ĐVT',dataIndex:'u',width:70},{title:'Ngày',dataIndex:'date',width:105},
+      {title:'Chứng từ',dataIndex:'doc',width:130,render:docLnk},{title:'Diễn giải',dataIndex:'dien',width:220,render:(v,r)=>r.op?h('b',null,v):v},
+      {title:'Nhập',children:[R('SL','nq',80),R('Đơn giá nhập','np',105),R('Trị giá nhập','nv',120)]},
+      {title:'Xuất',children:[R('SL','xq',80),R('Đơn giá vốn','xc',105),R('Đơn giá bán','xp',105),R('Trị giá xuất','xv',120)]},
+      {title:'Tồn',children:[R('SL','tq',85,true),R('Trị giá tồn','tv',125,true),R('Đơn giá tồn','tp',105)]}]
     const MV=stockMoves().filter(m=>wh==='all'?!m.tf:m.wh===wh),data=[]
     stockBal(rg,wh).forEach(b=>{const mv=MV.filter(x=>x.pc===b.pc&&inRg(rg,x.date));if(!mv.length&&def.only!==b.pc) return
-      const U=uOf(b.pc);let run=b.dq;data.push({key:b.pc+'-op',pc:b.pc,name:b.name,u:U.u,date:'',doc:'',dien:'Tồn đầu kỳ',tq:fq(run,U.f),op:true})
-      mv.forEach((x,i)=>{run+=x.q;data.push({key:b.pc+'-'+i,pc:b.pc,name:b.name,u:U.u,date:x.date,doc:x.doc,dien:x.dien,nq:x.q>0?fq(x.q,U.f):'',xq:x.q<0?fq(-x.q,U.f):'',tq:fq(run,U.f)})})})
-    const summary=pd=>sumRow('Cộng',6,[sumOfK(pd,'nq'),sumOfK(pd,'xq'),''])
-    return {columns:cols,data,summary,x:1200}
+      const U=uOf(b.pc);let run=b.dq,rv=b.dv
+      const tp=()=>run>0?fp(rv/run,U.f):''
+      data.push({key:b.pc+'-op',pc:b.pc,name:b.name,u:U.u,date:'',doc:'',dien:'Tồn đầu kỳ',tq:fq(run,U.f)||'0',tv:fv(rv),tp:tp(),op:true})
+      mv.forEach((x,i)=>{run+=x.q;rv+=x.v;const n=x.q>0
+        data.push({key:b.pc+'-'+i,pc:b.pc,name:b.name,u:U.u,date:x.date,doc:x.doc,dien:x.dien,
+          nq:n?fq(x.q,U.f):'',np:n?fp(x.uc,U.f):'',nv:n?fv(x.v):'',
+          xq:!n?fq(-x.q,U.f):'',xc:!n?fp(x.uc,U.f):'',xp:!n&&x.sp!=null?fp(x.sp,U.f):'',xv:!n?fv(-x.v):'',
+          tq:fq(run,U.f)||'0',tv:fv(rv),tp:tp()})})})
+    const summary=pd=>sumRow('Cộng',6,[sumOfK(pd,'nq'),'',sumOfK(pd,'nv'),sumOfK(pd,'xq'),'','',sumOfK(pd,'xv'),'','',''])
+    return {columns:cols,data,summary,x:1960}
+  }
+  if(K==='stockLots'){
+    /* PHÂN TÍCH TỒN KHO THEO LẦN MUA: tồn hiện tại (hôm nay) được coi là hàng của lần mua gần nhất;
+       tồn nhiều hơn số lượng lần mua đó thì phần còn lại lấy tiếp lần mua trước đó … hết phiếu nhập thì lấy tồn đầu kỳ */
+    const P=CSTORE.get().products||[],O=openStock(),D=fmtD(new Date()),dD=dOf(D),all=wh==='all'   // luôn tính tại thời điểm hiện tại (hôm nay), không chọn kỳ
+    const SQ=stockMapAt(wh,D),avg=avgCostAt(D)
+    const L={};rowsOfP('PN').filter(isPosted).filter(r=>dOf(r.date)<=dD&&(all||whOf(r)===wh)).forEach(r=>{const vals=pnLineVals(r)
+      ;(r.lines||[]).forEach((l,i)=>{const p=prodOfLine(P,l),qb=N(l.q)*factorOf(p,l.u);if(!p||qb<=0) return
+        ;(L[p.code]||(L[p.code]=[])).push({date:r.date,doc:r.code,sup:r.sup||'',q:qb,uc:vals[i]/qb,i})})})
+    const days=d=>Math.round((dD-dOf(d))/864e5)
+    const cols=[{title:'Mã hàng',dataIndex:'pc',width:110,fixed:'left',...colFilter()},{title:'Tên hàng',dataIndex:'name',width:190,fixed:'left',...colFilter()},{title:'ĐVT',dataIndex:'u',width:65},
+      {title:'Tồn hiện tại ('+D+')',dataIndex:'tq',align:'right',width:110,render:v=>v?h('b',null,v):''},
+      {title:'Lấy từ lần mua',children:[{title:'Ngày nhập',dataIndex:'date',width:100},{title:'Phiếu nhập',dataIndex:'doc',width:120,render:docLnk},{title:'Nhà cung cấp',dataIndex:'sup',width:170,...colFilter()},
+        {title:'SL lần mua',dataIndex:'mq',align:'right',width:95,render:m},{title:'SL còn tồn',dataIndex:'lq',align:'right',width:95,render:v=>v?h('b',null,v):''},
+        {title:'Đơn giá nhập',dataIndex:'uc',align:'right',width:110},{title:'Trị giá tồn',dataIndex:'tv',align:'right',width:125}]},
+      {title:'Đơn giá BQ trên sổ',dataIndex:'bq',align:'right',width:115,render:m},{title:'Chênh lệch so với ĐG BQ trên sổ',dataIndex:'cl',align:'right',width:135,render:v=>v?h('span',{style:{color:N(v)<0?'#cf1322':'#389e0d'}},v):''}]
+    const data=[]
+    P.filter(p=>(SQ[p.code]||0)>0).sort((a,b)=>String(a.code).localeCompare(String(b.code))).forEach(p=>{const tq=SQ[p.code];let rest=tq;const lots=[]
+      ;(L[p.code]||[]).sort((a,b)=>dOf(b.date)-dOf(a.date)||String(b.doc).localeCompare(String(a.doc))||b.i-a.i).forEach(x=>{if(rest<=0) return;const q=Math.min(rest,x.q);rest-=q;lots.push({...x,lq:q})})
+      if(rest>0){const o=openQV(O[p.key],wh);if(o.q>0){const q=Math.min(rest,o.q);rest-=q;lots.push({date:OPEN0_DATE,doc:'',sup:'Tồn đầu kỳ chuyển sang',q:o.q,uc:o.v/o.q,lq:q})}}
+      if(rest>0){const a=avg[p.key];lots.push({date:'',doc:'',sup:'Không đủ lần mua — tạm lấy giá BQ',q:null,uc:a,lq:rest,na:true});rest=0}
+      const bq=avg[p.key]||0
+      /* mỗi dòng = 1 lần mua, có đủ mã / tên / tồn hiện tại để lọc theo mã hàng vẫn thấy hết số liệu; chênh lệch = đơn giá nhập − đơn giá BQ trên sổ (theo 1 đơn vị) */
+      lots.forEach((x,i)=>{const v=x.lq*(x.uc||0),c=bq&&x.uc!=null?Math.round(x.uc)-Math.round(bq):0
+        data.push({key:p.code+'-'+i,pc:p.code,name:p.name,u:p.unit,tq:fmt(qRound(tq)),date:x.date,doc:x.doc,sup:x.sup,mq:x.q!=null?fmt(qRound(x.q)):'',lq:fmt(qRound(x.lq)),uc:x.uc!=null?fmt(Math.round(x.uc)):'',tv:fmt(Math.round(v)),vt:v,bq:bq?fmt(Math.round(bq)):'',cl:c?fmtS(c):''})})})
+    const summary=pd=>sumRow('Tổng ('+new Set(pd.map(r=>r.pc)).size+' mặt hàng · '+pd.length+' lần mua)',10,[fmt(Math.round(pd.reduce((t,r)=>t+r.vt,0))),'',''])
+    return {columns:cols,data,summary,x:1560}
   }
   return {columns:[{title:'Báo cáo',dataIndex:'x'}],data:[]}
 }
@@ -4148,7 +4195,7 @@ function ReportView({def,onBack}){
   const cur=drill&&dr?{title:drill.title||(dr.title+' — '+drill.value+(drill.name?' · '+drill.name:'')),kind:dTo,key:def.key+'>'+(drill.title||drill.value),only:drill.value}:def
   const [um,setUm]=useState('base')            // sổ chi tiết vật tư: ĐVT chính / ĐVT quy đổi
   const t0=reportTable(cur,rg,{wh,um})
-  const isInv=['xnt','matDetail'].includes(cur.kind)
+  const isInv=['xnt','matDetail','stockLots'].includes(cur.kind)
   let data=t0.data||[]
   if(drill&&dr&&dDf) data=data.filter(r=>r[dDf]===drill.value)
   const openDoc=code=>{if(!canOpenDoc(code)) return toast.info('Không tìm thấy chứng từ '+code);if(/^(PT|PC|CQ)/.test(code)) setPeek(code);else setEdit(code)}
@@ -4169,7 +4216,7 @@ function ReportView({def,onBack}){
       h('div',null,h('b',{className:'page-title rep-title'},cur.title)),
       h(Space,{size:8,wrap:true,style:{marginLeft:'auto',justifyContent:'flex-end'}},
         T.btns.search,isInv?h(Select,{key:'wh',value:wh,onChange:setWh,style:{width:170},suffixIcon:h(I.DownOutlined),options:[{value:'all',label:'Tất cả kho'},...WH_NAMES.map(w=>({value:w,label:w}))]}):null,
-        cur.kind==='matDetail'?h(Select,{key:'um',value:um,onChange:setUm,style:{width:150},suffixIcon:h(I.DownOutlined),options:[{value:'base',label:'ĐVT chính'},{value:'qd',label:'ĐVT quy đổi'}]}):null,h(PeriodPicker,{onChange:setRg}),
+        cur.kind==='matDetail'?h(Select,{key:'um',value:um,onChange:setUm,style:{width:150},suffixIcon:h(I.DownOutlined),options:[{value:'base',label:'ĐVT chính'},{value:'qd',label:'ĐVT quy đổi'}]}):null,cur.kind==='stockLots'?h(Tag,{key:'now',color:'green',style:{margin:0,padding:'4px 10px',fontSize:13}},'Tồn tại thời điểm hiện tại: '+fmtD(new Date())):h(PeriodPicker,{onChange:setRg}),
         T.btns.filter,T.btns.refresh,h(Button,{key:'pr',icon:h(I.PrinterOutlined),onClick:()=>toast.info('Đang mở bản in '+cur.title.toLowerCase()+' (mô phỏng)')},'In'),T.btns.excel))),
     /* cố định vùng trên: tiêu đề báo cáo + thanh công cụ dính trên cùng, dòng tiêu đề cột dính ngay dưới; dòng tổng dính dưới đáy */
     h('div',{className:'tms-tbl-blue'},h(Table,{size:'small',bordered:true,noSummary:true,sticky:{offsetHeader:topH},columns:cols,dataSource:T.data,loading:T.loading,pagination:false,scroll:{x:t0.x||900,y:null},
@@ -4236,11 +4283,31 @@ function SalesOrderQuick({row,onClose,onEdit}){
     buttons:[h(Button,{key:1,icon:h(I.EditOutlined),onClick:onEdit},'Mở sửa'),h(Button,{key:2,danger:true,icon:h(I.StopOutlined)},'Hủy'),h(Button,{key:3,danger:true,icon:h(I.DeleteOutlined)},'Xóa')]})
 }
 function InvoiceQuick({row,onClose,onEdit}){
-  const cols=[{title:'Mã hàng',dataIndex:'c',width:110},{title:'Tên hàng',dataIndex:'n'},{title:'ĐVT',dataIndex:'u',width:64},{title:'SL',dataIndex:'q',width:70,align:'right'},{title:'Đơn giá',dataIndex:'p',width:100,align:'right'},{title:'Thành tiền',dataIndex:'t',width:120,align:'right'}]
-  const rows=qLines(row)||[{key:0,c:'HH-00601',n:'Thùng carton 3 lớp',u:'Thùng',q:'120',p:'22.000',t:'2.640.000'}]
+  /* bố cục giống mẫu in hóa đơn: thông tin khách (SĐT, địa chỉ) · bảng hàng có STT · khối tổng (Tổng tiền hàng, Giảm giá, Nợ cũ, Khách đã trả, Số nợ còn lại) */
+  const full=rowByCode(row.code)||row,d=invPrintData(full),cfg=usePrintCfg()
+  const showLD=d&&d.lineDisc>0
+  const cols=[{title:'STT',dataIndex:'stt',width:56,align:'center',noSum:true},{title:'Mã hàng',dataIndex:'c',width:110},{title:'Tên hàng',dataIndex:'n'},{title:'ĐVT',dataIndex:'u',width:64},{title:'SL',dataIndex:'q',width:70,align:'right'},{title:'Đơn giá',dataIndex:'p',width:100,align:'right',noSum:true},
+    ...(showLD?[{title:'Giảm giá',dataIndex:'d',width:100,align:'right'}]:[]),{title:'Thành tiền',dataIndex:'t',width:120,align:'right'},
+    {title:'Đơn giá vốn',dataIndex:'gv',width:110,align:'right',noSum:true,render:v=>v===''?h(Text,{type:'secondary'},'—'):h('span',{style:{color:'#5b6573'}},v)},
+    {title:'Lợi nhuận',dataIndex:'ln',width:120,align:'right',render:v=>v===''?h(Text,{type:'secondary'},'—'):h('b',{style:{color:String(v).startsWith('-')?'#cf1322':'#389e0d'}},v)}]
+  /* đơn giá vốn: hóa đơn đã ghi sổ = giá vốn bình quân lúc bán (như sổ chi tiết bán hàng); nháp = giá vốn bình quân hiện tại. Lợi nhuận = thành tiền (sau giảm giá dòng + phần giảm giá cả phiếu) − SL × đơn giá vốn */
+  const posted=isPosted(full),UC=posted?costRun().UC:null,AV=posted?null:avgNowMap(),P=CSTORE.get().products||[],pd=pageDiscSplit(full)
+  const rows=(full.lines||[]).map((l,i)=>({l,i})).filter(({l})=>l.n&&N(l.q)).map(({l,i},k)=>{const pp=prodOfLine(P,l),q=N(l.q),f=factorOf(pp,l.u)
+      const u0=posted?UC[full.code+'#'+i]:(pp?AV[pp.key]:null),uc=u0==null||(pp&&pp.type==='Dịch vụ')?null:Math.round(u0*f),net=lineAmt(l)-(pd[i]||0)
+      return {key:i,stt:k+1,c:l.c||(pp&&pp.code)||'',n:l.n,u:l.u,q:fmtS(q),p:fmt(N(l.p)),d:N(l.d)?fmt(N(l.d)):'',t:fmt(lineAmt(l)),gv:uc==null?'':fmt(uc),ln:uc==null?'':fmtS(Math.round(net-q*uc))}})
+  const sum=(k,v,b)=>h('div',{key:k,style:{display:'flex',padding:'3px 0',fontSize:14}},h('span',{style:{width:180,color:'#33404f'}},k),h('span',{style:{fontWeight:b?700:500,color:'#1b2a44'}},v))
+  const tot=d?h('div',{style:{marginTop:16,paddingTop:10,borderTop:'1px dashed #d4dbe4',maxWidth:420}},
+    sum('Tổng tiền hàng:',fmt(d.tienHang)),
+    sum('Giảm giá:',fmt(d.disc)),
+    d.disc?sum('Tổng thanh toán:',fmt(d.total),true):null,
+    cfg.showDebt?sum('Nợ cũ:',fmtS(d.old)):null,
+    sum('Khách đã trả:',fmt(d.paid)),
+    cfg.showDebt?sum('Số nợ còn lại:',fmtS(d.rest),true):sum('Còn phải trả:',fmtS(d.total-d.paid),true)):null
   return h(QuickDrawer,{onClose,title:'Hóa đơn '+row.code,statusTag:docStatus(row.st),
-    desc:[{key:1,label:'Ngày bán',children:row.date},{key:2,label:'Kho xuất',children:row.wh},{key:3,label:'Khách hàng',children:row.cus},{key:4,label:'Tổng thanh toán',children:h('b',null,row.total)},{key:5,label:'Khách còn nợ',children:row.due},{key:6,label:'Phương thức thanh toán',children:'Tiền mặt'},{key:7,label:'Khách trả ngay',children:row.paid}],
-    table:h('div',null,h('b',{style:{display:'block',margin:'4px 0 8px'}},'Hàng đã bán'),h(Table,{size:'small',columns:cols,dataSource:rows,pagination:false})),
+    desc:[{key:1,label:'Ngày bán',children:row.date},{key:2,label:'Kho xuất',children:row.wh},
+      {key:3,label:'Khách hàng',children:h('b',null,d?d.cus:row.cus)},{key:4,label:'SĐT',children:d&&d.phone||'—'},
+      {key:5,label:'Địa chỉ',children:d&&d.addr||'—'},{key:6,label:'Phương thức thanh toán',children:full.pm||'Tiền mặt'}],
+    table:h('div',null,h('b',{style:{display:'block',margin:'4px 0 8px'}},'Hàng đã bán'),h(Table,{size:'small',columns:cols,dataSource:rows,pagination:false}),tot),
     buttons:[h(Button,{key:1,type:'primary',className:'btn-grad',onClick:onEdit},'Mở chi tiết'),h(Button,{key:2,icon:h(I.EditOutlined),onClick:onEdit},'Sửa'),h(Button,{key:3,icon:h(I.PrinterOutlined),onClick:()=>printInvoice(row.code)},'In'),h(Button,{key:4,danger:true,icon:h(I.StopOutlined)},'Hủy')]})
 }
 function SalesReturnQuick({row,onClose,onEdit}){
@@ -4264,8 +4331,18 @@ const SalesOrderList=DocListScreen({add:'Lập đơn hàng',Form:SalesOrderForm,
     {key:1,date:'28/10/2026',code:'DDH000017',sc:'KH-00002',cus:'cô nở',total:'5.400.000',prog:'Giao một phần',st:'Đã ghi sổ'},
     {key:2,date:'25/10/2026',code:'DDH000016',sc:'KH-00001',cus:'cô thu',total:'1.200.000',prog:'Đã giao đủ',st:'Đã ghi sổ'},
     {key:3,date:'22/10/2026',code:'DDH000015',sc:'KH-00002',cus:'cô nở',total:'800.000',prog:'Chưa giao',st:'Nháp'}]})
-const SalesInvoiceList2=DocListScreen({add:'Lập hóa đơn bán',Form:({onBack})=>h(InvoiceForm,{onBack}),Quick:InvoiceQuick,x:1400,
-  columns:[{title:'Ngày bán',dataIndex:'date',width:110},{title:'Số hóa đơn',dataIndex:'code',width:140,isCode:true},{title:'Mã KH',dataIndex:'sc',width:110},{title:'Khách hàng',dataIndex:'cus'},{title:'Kho xuất',dataIndex:'wh',width:150},{title:'Tổng tiền',dataIndex:'total',width:140,align:'right',money:true},{title:'Khách đã trả',dataIndex:'paid',width:140,align:'right',money:true},{title:'Còn nợ',dataIndex:'due',width:130,align:'right',money:true},{title:'Trạng thái',dataIndex:'st',width:130,status:true}],
+/* lợi nhuận theo hóa đơn = Σ (SL × đơn giá − giảm giá dòng − phần giảm giá cả phiếu) − Σ SL × đơn giá vốn bình quân lúc bán; chỉ hóa đơn đã ghi sổ */
+let INV_PL={k:null,m:{}}
+const invProfitMap=()=>{const k=DOCVER.get()+'|'+VSTORE.get().length;if(INV_PL.k===k) return INV_PL.m
+  const P=CSTORE.get().products||[],{UC}=costRun(),m={}
+  rowsOfP('HD').filter(isPosted).forEach(r=>{const pd=pageDiscSplit(r);let t=0,g=0,ok=true
+    ;(r.lines||[]).forEach((l,i)=>{if(!N(l.q)) return;const pp=prodOfLine(P,l),q=N(l.q),uc=UC[r.code+'#'+i]
+      t+=q*N(l.p)-N(l.d)-(pd[i]||0);if(uc==null){ok=false;return};g+=q*Math.round(uc*factorOf(pp,l.u))})
+    m[r.code]=ok?Math.round(t-g):null})
+  INV_PL={k,m};return m}
+const SalesInvoiceList2=DocListScreen({add:'Lập hóa đơn bán',Form:({onBack})=>h(InvoiceForm,{onBack}),Quick:InvoiceQuick,x:1540,
+  rowMap:r=>{const v=invProfitMap()[r.code];return {...r,ln:v==null?'':fmtS(v)}},
+  columns:[{title:'Ngày bán',dataIndex:'date',width:110},{title:'Số hóa đơn',dataIndex:'code',width:140,isCode:true},{title:'Mã KH',dataIndex:'sc',width:110},{title:'Khách hàng',dataIndex:'cus'},{title:'Kho xuất',dataIndex:'wh',width:150},{title:'Tổng tiền',dataIndex:'total',width:140,align:'right',money:true},{title:'Lợi nhuận',dataIndex:'ln',width:130,align:'right',render:v=>v===''?h(Text,{type:'secondary'},'—'):h('b',{style:{color:String(v).startsWith('-')?'#cf1322':'#389e0d'}},v)},{title:'Khách đã trả',dataIndex:'paid',width:140,align:'right',money:true},{title:'Còn nợ',dataIndex:'due',width:130,align:'right',money:true},{title:'Trạng thái',dataIndex:'st',width:130,status:true}],
   rows:[{key:0,date:'02/11/2026',code:'HD000248',sc:'KH-00001',cus:'cô thu',wh:'Kho chính',total:'2.640.000',paid:'2.640.000',due:'0',st:'Đã ghi sổ'},
     {key:1,date:'01/11/2026',code:'HD000246',sc:'KH-00003',cus:'Cty Hồng Hà',wh:'Kho chính',total:'5.120.000',paid:'4.000.000',due:'1.120.000',st:'Đã ghi sổ'},
     {key:2,date:'31/10/2026',code:'HD000244',sc:'KH-00005',cus:'Shop Hoàng Yến',wh:'Kho chính',total:'760.000',paid:'0',due:'760.000',st:'Nháp'},
@@ -4285,6 +4362,7 @@ function SalesScreen({label}){
 const INV_REPORTS=[
   {key:'xnt',label:'Tổng hợp tồn kho',title:'Báo cáo tổng hợp tồn kho',kind:'xnt'},
   {key:'mat',label:'Sổ chi tiết vật tư',title:'Sổ chi tiết vật tư',kind:'matDetail'},
+  {key:'lots',label:'Phân tích tồn kho theo lần mua',title:'Phân tích tồn kho theo lần mua',kind:'stockLots'},
 ]
 /* Báo cáo tổng hợp: một danh sách tất cả báo cáo (không chia nhóm) */
 const ALL_REPORTS=[{key:'pl',label:'Báo cáo kết quả kinh doanh',title:'Báo cáo kết quả kinh doanh',kind:'pl'},{key:'exp',label:'Báo cáo tổng hợp mục chi',title:'Báo cáo tổng hợp mục chi',kind:'expSum'},...SALES_REPORTS.map(r=>({...r,key:'s-'+r.key})),...PUR_REPORTS.map(r=>({...r,key:'p-'+r.key})),...INV_REPORTS.map(r=>({...r,key:'k-'+r.key}))]
@@ -4626,6 +4704,7 @@ const REPORT_LABELS={
   'Mua hàng theo mặt hàng':{title:'Mua hàng theo mặt hàng',kind:'byProd'},
   'Tổng hợp tồn kho':{title:'Báo cáo tổng hợp tồn kho',kind:'xnt'},
   'Sổ chi tiết vật tư':{title:'Sổ chi tiết vật tư',kind:'matDetail'},
+  'Phân tích tồn kho theo lần mua':{title:'Phân tích tồn kho theo lần mua',kind:'stockLots'},
 }
 function ReportOne({label}){
   const def=REPORT_LABELS[label]||{title:label,kind:'saleDetail'}
@@ -5337,7 +5416,7 @@ const GUIDE=[
   s:['**Nhập / Xuất kho**: sổ xem, tự lấy từ chứng từ đã ghi sổ.',
    '**Chuyển kho**: kho nguồn → kho nhận, dòng hàng (Tồn kho nguồn tự lấy).',
    '**Kiểm kho**: chọn kho, ngày → **Nạp tồn kho** (Tồn sổ tự lấy) → nhập **Tồn đếm**; dòng lệch ghi **Lý do**. Thừa = nhập, thiếu = xuất.',
-   '**Báo cáo**: Tổng hợp tồn kho (theo kho, ĐVT quy đổi, ĐG bình quân cuối kỳ), Sổ chi tiết vật tư.'],
+   '**Báo cáo**: Tổng hợp tồn kho (theo kho, ĐVT quy đổi, ĐG bình quân cuối kỳ), Sổ chi tiết vật tư, Phân tích tồn kho theo lần mua (tồn hiện tại thuộc lần mua gần nhất, dư thì lấy lần mua trước — xem SL, giá nhập).'],
   n:['Giá vốn **bình quân tức thời**; sửa / lùi ngày chứng từ → giá vốn sau tự tính lại.','Nhập = mua + trả lại + kiểm kê thừa; Xuất = bán + trả hàng mua + kiểm kê thiếu (xem 1 kho có thêm chuyển kho).','Chuyển vượt tồn: cảnh báo, vẫn lưu được.']},
  {id:'reports',t:'Báo cáo tổng hợp',p:'Báo cáo tổng hợp',
   m:'Mọi báo cáo ở một chỗ.',
